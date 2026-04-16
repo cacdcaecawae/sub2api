@@ -14,6 +14,7 @@ import (
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/domain"
+	"github.com/Wei-Shaw/sub2api/internal/handler/dto"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/antigravity"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/claude"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/ctxkey"
@@ -22,7 +23,10 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/pkg/ip"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/openai"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/pagination"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/response"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/timezone"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/usagestats"
 	middleware2 "github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 
@@ -949,16 +953,19 @@ func (h *GatewayHandler) Usage(c *gin.Context) {
 			modelStats = stats
 		}
 	}
+	page, pageSize := response.ParsePagination(c)
+	apiKeyMeta := buildUsageAPIKeyMeta(apiKey)
+	recentLogs := h.buildRecentLogsData(ctx, subject.UserID, apiKey.ID, startTime, endTime, page, pageSize)
 
 	// 判断模式: key 有总额度或速率限制 → quota_limited，否则 → unrestricted
 	isQuotaLimited := apiKey.Quota > 0 || apiKey.HasRateLimits()
 
 	if isQuotaLimited {
-		h.usageQuotaLimited(c, ctx, apiKey, usageData, modelStats)
+		h.usageQuotaLimited(c, ctx, apiKey, usageData, modelStats, apiKeyMeta, recentLogs)
 		return
 	}
 
-	h.usageUnrestricted(c, ctx, apiKey, subject, usageData, modelStats)
+	h.usageUnrestricted(c, ctx, apiKey, subject, usageData, modelStats, apiKeyMeta, recentLogs)
 }
 
 // parseUsageDateRange 解析 start_date / end_date query params，默认返回近 30 天范围
@@ -1017,11 +1024,96 @@ func (h *GatewayHandler) buildUsageData(ctx context.Context, apiKeyID int64) gin
 }
 
 // usageQuotaLimited 处理 quota_limited 模式的响应
-func (h *GatewayHandler) usageQuotaLimited(c *gin.Context, ctx context.Context, apiKey *service.APIKey, usageData gin.H, modelStats any) {
+func buildUsageAPIKeyMeta(apiKey *service.APIKey) gin.H {
+	if apiKey == nil {
+		return nil
+	}
+
+	meta := gin.H{
+		"id":         apiKey.ID,
+		"name":       apiKey.Name,
+		"masked_key": maskUsageAPIKey(apiKey.Key),
+		"status":     apiKey.Status,
+		"created_at": apiKey.CreatedAt,
+	}
+	if apiKey.LastUsedAt != nil {
+		meta["last_used_at"] = apiKey.LastUsedAt
+	}
+	if apiKey.ExpiresAt != nil {
+		meta["expires_at"] = apiKey.ExpiresAt
+	}
+	if apiKey.GroupID != nil {
+		meta["group_id"] = *apiKey.GroupID
+	}
+	if apiKey.Group != nil {
+		meta["group_name"] = apiKey.Group.Name
+		meta["platform"] = apiKey.Group.Platform
+		meta["allow_messages_dispatch"] = apiKey.Group.AllowMessagesDispatch
+	}
+
+	return meta
+}
+
+func (h *GatewayHandler) buildRecentLogsData(ctx context.Context, userID, apiKeyID int64, startTime, endTime time.Time, page, pageSize int) gin.H {
+	if h.usageService == nil {
+		return nil
+	}
+
+	params := pagination.PaginationParams{
+		Page:     page,
+		PageSize: pageSize,
+	}
+	filters := usagestats.UsageLogFilters{
+		UserID:    userID,
+		APIKeyID:  apiKeyID,
+		StartTime: &startTime,
+		EndTime:   &endTime,
+	}
+
+	logs, result, err := h.usageService.ListWithFilters(ctx, params, filters)
+	if err != nil {
+		return nil
+	}
+
+	items := make([]dto.UsageLog, 0, len(logs))
+	for i := range logs {
+		items = append(items, *dto.UsageLogFromService(&logs[i]))
+	}
+
+	if result == nil {
+		result = &pagination.PaginationResult{
+			Total:    int64(len(items)),
+			Page:     page,
+			PageSize: pageSize,
+			Pages:    1,
+		}
+	}
+
+	return gin.H{
+		"items":     items,
+		"total":     result.Total,
+		"page":      result.Page,
+		"page_size": result.PageSize,
+		"pages":     result.Pages,
+	}
+}
+
+func maskUsageAPIKey(key string) string {
+	if key == "" {
+		return ""
+	}
+	if len(key) <= 14 {
+		return key
+	}
+	return key[:10] + "..." + key[len(key)-4:]
+}
+
+func (h *GatewayHandler) usageQuotaLimited(c *gin.Context, ctx context.Context, apiKey *service.APIKey, usageData gin.H, modelStats any, apiKeyMeta gin.H, recentLogs gin.H) {
 	resp := gin.H{
 		"mode":    "quota_limited",
 		"isValid": apiKey.Status == service.StatusAPIKeyActive || apiKey.Status == service.StatusAPIKeyQuotaExhausted || apiKey.Status == service.StatusAPIKeyExpired,
 		"status":  apiKey.Status,
+		"api_key": apiKeyMeta,
 	}
 
 	// 总额度信息
@@ -1102,12 +1194,15 @@ func (h *GatewayHandler) usageQuotaLimited(c *gin.Context, ctx context.Context, 
 	if modelStats != nil {
 		resp["model_stats"] = modelStats
 	}
+	if recentLogs != nil {
+		resp["recent_logs"] = recentLogs
+	}
 
 	c.JSON(http.StatusOK, resp)
 }
 
 // usageUnrestricted 处理 unrestricted 模式的响应（向后兼容）
-func (h *GatewayHandler) usageUnrestricted(c *gin.Context, ctx context.Context, apiKey *service.APIKey, subject middleware2.AuthSubject, usageData gin.H, modelStats any) {
+func (h *GatewayHandler) usageUnrestricted(c *gin.Context, ctx context.Context, apiKey *service.APIKey, subject middleware2.AuthSubject, usageData gin.H, modelStats any, apiKeyMeta gin.H, recentLogs gin.H) {
 	// 订阅模式
 	if apiKey.Group != nil && apiKey.Group.IsSubscriptionType() {
 		resp := gin.H{
@@ -1115,6 +1210,7 @@ func (h *GatewayHandler) usageUnrestricted(c *gin.Context, ctx context.Context, 
 			"isValid":  true,
 			"planName": apiKey.Group.Name,
 			"unit":     "USD",
+			"api_key":  apiKeyMeta,
 		}
 
 		// 订阅信息可能不在 context 中（/v1/usage 路径跳过了中间件的计费检查）
@@ -1139,6 +1235,9 @@ func (h *GatewayHandler) usageUnrestricted(c *gin.Context, ctx context.Context, 
 		if modelStats != nil {
 			resp["model_stats"] = modelStats
 		}
+		if recentLogs != nil {
+			resp["recent_logs"] = recentLogs
+		}
 		c.JSON(http.StatusOK, resp)
 		return
 	}
@@ -1157,12 +1256,16 @@ func (h *GatewayHandler) usageUnrestricted(c *gin.Context, ctx context.Context, 
 		"remaining": latestUser.Balance,
 		"unit":      "USD",
 		"balance":   latestUser.Balance,
+		"api_key":   apiKeyMeta,
 	}
 	if usageData != nil {
 		resp["usage"] = usageData
 	}
 	if modelStats != nil {
 		resp["model_stats"] = modelStats
+	}
+	if recentLogs != nil {
+		resp["recent_logs"] = recentLogs
 	}
 	c.JSON(http.StatusOK, resp)
 }

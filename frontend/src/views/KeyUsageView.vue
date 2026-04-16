@@ -59,7 +59,7 @@
               :type="keyVisible ? 'text' : 'password'"
               :placeholder="t('keyUsage.placeholder')"
               class="input-ring w-full h-12 pl-12 pr-12 rounded-xl border border-gray-200 bg-white text-sm text-gray-900 placeholder:text-gray-400 transition-all dark:border-dark-700 dark:bg-dark-900 dark:text-white dark:placeholder:text-dark-500"
-              @keydown.enter="queryKey"
+              @keydown.enter="queryCurrentKey"
             />
             <button
               @click="keyVisible = !keyVisible"
@@ -75,7 +75,7 @@
             </button>
           </div>
           <button
-            @click="queryKey"
+            @click="queryCurrentKey"
             :disabled="isQuerying"
             class="h-12 px-7 rounded-xl bg-primary-500 hover:bg-primary-600 text-white font-medium text-sm transition-all active:scale-[0.97] flex items-center gap-2 whitespace-nowrap disabled:opacity-60"
           >
@@ -92,6 +92,29 @@
         <p class="text-xs text-gray-400 dark:text-dark-500 mt-3 text-center">
           {{ t('keyUsage.privacyNote') }}
         </p>
+        <div v-if="savedKeys.length > 0" class="mt-4">
+          <div class="flex items-center justify-center gap-2 text-xs text-gray-500 dark:text-dark-400 mb-2">
+            <span>{{ t('keyUsage.savedKeys') }}</span>
+          </div>
+          <div class="flex flex-wrap justify-center gap-2">
+            <button
+              v-for="entry in savedKeys"
+              :key="entry.id"
+              class="group inline-flex items-center gap-2 rounded-full border px-3 py-1.5 text-xs transition-all"
+              :class="selectedKey?.id === entry.id
+                ? 'border-primary-500 bg-primary-500/10 text-primary-700 dark:text-primary-300'
+                : 'border-gray-200 bg-white text-gray-700 hover:border-primary-300 dark:border-dark-700 dark:bg-dark-900 dark:text-dark-200'"
+              @click="selectSavedKey(entry)"
+            >
+              <span class="font-medium">{{ entry.label || entry.maskedKey }}</span>
+              <span class="text-gray-400 dark:text-dark-500">{{ entry.maskedKey }}</span>
+              <span
+                class="rounded-full p-0.5 text-gray-400 hover:bg-gray-100 hover:text-rose-500 dark:hover:bg-dark-800"
+                @click.stop="removeSavedKey(entry)"
+              >×</span>
+            </button>
+          </div>
+        </div>
 
         <!-- Date Range Picker -->
         <div v-if="showDatePicker" class="mt-4">
@@ -119,11 +142,32 @@
                 class="input-ring text-xs px-2 py-1.5 rounded-lg border border-gray-200 bg-white text-gray-900 dark:border-dark-700 dark:bg-dark-900 dark:text-white"
               />
               <button
-                @click="queryKey"
+                @click="queryCurrentKey"
                 class="text-xs px-3 py-1.5 rounded-lg bg-primary-500 text-white hover:bg-primary-600"
               >{{ t('keyUsage.apply') }}</button>
             </div>
           </div>
+        </div>
+
+        <div
+          v-if="currentApiKeyMeta"
+          class="mt-4 flex flex-wrap items-center justify-center gap-3"
+        >
+          <button
+            @click="openUseKeyModal"
+            class="inline-flex items-center gap-2 rounded-xl border border-green-200 bg-green-50 px-4 py-2 text-sm font-medium text-green-700 transition-colors hover:border-green-300 hover:bg-green-100 dark:border-green-900/40 dark:bg-green-900/20 dark:text-green-300"
+          >
+            <Icon name="terminal" size="sm" />
+            <span>{{ t('keys.useKey') }}</span>
+          </button>
+          <button
+            v-if="!publicSettings?.hide_ccs_import_button"
+            @click="importToCcswitch"
+            class="inline-flex items-center gap-2 rounded-xl border border-blue-200 bg-blue-50 px-4 py-2 text-sm font-medium text-blue-700 transition-colors hover:border-blue-300 hover:bg-blue-100 dark:border-blue-900/40 dark:bg-blue-900/20 dark:text-blue-300"
+          >
+            <Icon name="upload" size="sm" />
+            <span>{{ t('keys.importToCcSwitch') }}</span>
+          </button>
         </div>
       </div>
 
@@ -330,6 +374,62 @@
               </table>
             </div>
           </div>
+
+          <!-- Recent Usage Logs -->
+          <div
+            v-if="recentLogs.length > 0"
+            class="fade-up fade-up-delay-4 rounded-2xl border border-gray-200 bg-white/90 backdrop-blur-sm overflow-hidden dark:border-dark-700 dark:bg-dark-900/90"
+          >
+            <div class="px-8 py-5 border-b border-gray-200 dark:border-dark-700 flex items-center justify-between gap-4">
+              <h3 class="text-sm font-semibold uppercase tracking-wider text-gray-500 dark:text-dark-400">{{ t('keyUsage.recentLogs') }}</h3>
+              <div class="flex items-center gap-2 text-xs text-gray-500 dark:text-dark-400">
+                <span>{{ recentLogsMeta?.total || 0 }} {{ t('keyUsage.records') }}</span>
+                <button
+                  class="rounded-lg border px-2 py-1 transition-colors disabled:opacity-40 disabled:cursor-not-allowed border-gray-200 bg-white hover:border-primary-300 dark:border-dark-700 dark:bg-dark-900"
+                  :disabled="!canGoPrevLogs || isQuerying"
+                  @click="queryKey((recentLogsMeta?.page || 1) - 1)"
+                >{{ t('keyUsage.prevPage') }}</button>
+                <span>{{ recentLogsMeta?.page || 1 }} / {{ recentLogsMeta?.pages || 1 }}</span>
+                <button
+                  class="rounded-lg border px-2 py-1 transition-colors disabled:opacity-40 disabled:cursor-not-allowed border-gray-200 bg-white hover:border-primary-300 dark:border-dark-700 dark:bg-dark-900"
+                  :disabled="!canGoNextLogs || isQuerying"
+                  @click="queryKey((recentLogsMeta?.page || 1) + 1)"
+                >{{ t('keyUsage.nextPage') }}</button>
+              </div>
+            </div>
+            <div class="overflow-x-auto">
+              <table class="w-full min-w-[980px]">
+                <thead>
+                  <tr class="border-b border-gray-200 bg-gray-50 dark:border-dark-700 dark:bg-dark-950">
+                    <th class="px-4 py-3 text-left text-xs font-semibold uppercase tracking-wider text-gray-500 dark:text-dark-400">{{ t('keyUsage.time') }}</th>
+                    <th class="px-4 py-3 text-left text-xs font-semibold uppercase tracking-wider text-gray-500 dark:text-dark-400">{{ t('keyUsage.requestId') }}</th>
+                    <th class="px-4 py-3 text-left text-xs font-semibold uppercase tracking-wider text-gray-500 dark:text-dark-400">{{ t('keyUsage.model') }}</th>
+                    <th class="px-4 py-3 text-left text-xs font-semibold uppercase tracking-wider text-gray-500 dark:text-dark-400">{{ t('keyUsage.endpoint') }}</th>
+                    <th class="px-4 py-3 text-right text-xs font-semibold uppercase tracking-wider text-gray-500 dark:text-dark-400">{{ t('keyUsage.totalTokens') }}</th>
+                    <th class="px-4 py-3 text-right text-xs font-semibold uppercase tracking-wider text-gray-500 dark:text-dark-400">{{ t('keyUsage.cost') }}</th>
+                    <th class="px-4 py-3 text-right text-xs font-semibold uppercase tracking-wider text-gray-500 dark:text-dark-400">{{ t('keyUsage.duration') }}</th>
+                    <th class="px-4 py-3 text-right text-xs font-semibold uppercase tracking-wider text-gray-500 dark:text-dark-400">{{ t('keyUsage.requestType') }}</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr
+                    v-for="log in recentLogs"
+                    :key="log.id"
+                    class="border-b border-gray-100 last:border-b-0 dark:border-dark-800"
+                  >
+                    <td class="px-4 py-3 text-sm tabular-nums text-gray-700 dark:text-dark-200 whitespace-nowrap">{{ formatDateTime(log.created_at) }}</td>
+                    <td class="px-4 py-3 text-sm font-mono text-gray-700 dark:text-dark-200">{{ log.request_id || '-' }}</td>
+                    <td class="px-4 py-3 text-sm text-gray-900 dark:text-white whitespace-nowrap">{{ log.model || '-' }}</td>
+                    <td class="px-4 py-3 text-sm text-gray-700 dark:text-dark-200 whitespace-nowrap">{{ log.inbound_endpoint || log.upstream_endpoint || '-' }}</td>
+                    <td class="px-4 py-3 text-sm tabular-nums text-right text-gray-700 dark:text-dark-200">{{ fmtNum(totalTokens(log)) }}</td>
+                    <td class="px-4 py-3 text-sm tabular-nums text-right font-medium text-gray-900 dark:text-white">{{ usd(log.actual_cost) }}</td>
+                    <td class="px-4 py-3 text-sm tabular-nums text-right text-gray-700 dark:text-dark-200">{{ log.duration_ms != null ? `${log.duration_ms} ms` : '-' }}</td>
+                    <td class="px-4 py-3 text-sm tabular-nums text-right text-gray-700 dark:text-dark-200">{{ log.request_type || '-' }}</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
         </div>
       </div>
     </main>
@@ -357,13 +457,64 @@
         </div>
       </div>
     </footer>
+
+    <UseKeyModal
+      :show="showUseKeyModal"
+      :api-key="apiKey.trim()"
+      :base-url="publicSettings?.api_base_url || ''"
+      :platform="currentApiKeyMeta?.platform || null"
+      :allow-messages-dispatch="currentApiKeyMeta?.allow_messages_dispatch || false"
+      @close="closeUseKeyModal"
+    />
+
+    <BaseDialog
+      :show="showCcsClientSelect"
+      :title="t('keys.ccsClientSelect.title')"
+      width="narrow"
+      @close="closeCcsClientSelect"
+    >
+      <div class="space-y-4">
+        <p class="text-sm text-gray-600 dark:text-gray-400">
+          {{ t('keys.ccsClientSelect.description') }}
+        </p>
+        <div class="grid grid-cols-2 gap-3">
+          <button
+            @click="handleCcsClientSelect('claude')"
+            class="flex flex-col items-center gap-2 rounded-xl border-2 border-gray-200 p-4 transition-all hover:border-primary-500 hover:bg-primary-50 dark:border-dark-600 dark:hover:border-primary-500 dark:hover:bg-primary-900/20"
+          >
+            <Icon name="terminal" size="xl" class="text-gray-600 dark:text-gray-400" />
+            <span class="font-medium text-gray-900 dark:text-white">{{ t('keys.ccsClientSelect.claudeCode') }}</span>
+            <span class="text-xs text-gray-500 dark:text-gray-400">{{ t('keys.ccsClientSelect.claudeCodeDesc') }}</span>
+          </button>
+          <button
+            @click="handleCcsClientSelect('gemini')"
+            class="flex flex-col items-center gap-2 rounded-xl border-2 border-gray-200 p-4 transition-all hover:border-primary-500 hover:bg-primary-50 dark:border-dark-600 dark:hover:border-primary-500 dark:hover:bg-primary-900/20"
+          >
+            <Icon name="sparkles" size="xl" class="text-gray-600 dark:text-gray-400" />
+            <span class="font-medium text-gray-900 dark:text-white">{{ t('keys.ccsClientSelect.geminiCli') }}</span>
+            <span class="text-xs text-gray-500 dark:text-gray-400">{{ t('keys.ccsClientSelect.geminiCliDesc') }}</span>
+          </button>
+        </div>
+      </div>
+      <template #footer>
+        <div class="flex justify-end">
+          <button @click="closeCcsClientSelect" class="btn btn-secondary">
+            {{ t('common.cancel') }}
+          </button>
+        </div>
+      </template>
+    </BaseDialog>
   </div>
 </template>
 
 <script setup lang="ts">
 import { ref, computed, onMounted, onUnmounted, nextTick } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { useSavedApiKeys, type SavedApiKeyEntry } from '@/composables/useSavedApiKeys'
 import { useAppStore } from '@/stores'
+import type { GroupPlatform, PublicSettings } from '@/types'
+import BaseDialog from '@/components/common/BaseDialog.vue'
+import UseKeyModal from '@/components/keys/UseKeyModal.vue'
 import LocaleSwitcher from '@/components/common/LocaleSwitcher.vue'
 import Icon from '@/components/icons/Icon.vue'
 
@@ -375,6 +526,7 @@ const appStore = useAppStore()
 const siteName = computed(() => appStore.cachedPublicSettings?.site_name || appStore.siteName || 'Sub2API')
 const siteLogo = computed(() => appStore.cachedPublicSettings?.site_logo || appStore.siteLogo || '')
 const docUrl = computed(() => appStore.cachedPublicSettings?.doc_url || appStore.docUrl || '')
+const publicSettings = computed<PublicSettings | null>(() => appStore.cachedPublicSettings)
 const githubUrl = 'https://github.com/Wei-Shaw/sub2api'
 
 // ==================== Theme (same as HomeView) ====================
@@ -391,6 +543,8 @@ const currentYear = computed(() => new Date().getFullYear())
 
 // ==================== Key Query State ====================
 
+const { savedKeys, selectedKey, saveKey, selectKey, removeKey, selectedKeyValue } = useSavedApiKeys()
+
 const apiKey = ref('')
 const keyVisible = ref(false)
 const isQuerying = ref(false)
@@ -400,7 +554,41 @@ const showDatePicker = ref(false)
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const resultData = ref<any>(null)
 const now = ref(new Date())
+const logsPage = ref(1)
+const logsPageSize = 20
+const showUseKeyModal = ref(false)
+const showCcsClientSelect = ref(false)
 let resetTimer: ReturnType<typeof setInterval> | null = null
+
+interface UsageApiKeyMeta {
+  id: number
+  name?: string
+  masked_key?: string
+  status?: string
+  created_at?: string
+  last_used_at?: string
+  expires_at?: string
+  group_id?: number
+  group_name?: string
+  platform?: GroupPlatform | null
+  allow_messages_dispatch?: boolean
+}
+
+interface RecentLogItem {
+  id: number
+  request_id?: string
+  model?: string
+  inbound_endpoint?: string
+  upstream_endpoint?: string
+  input_tokens?: number
+  output_tokens?: number
+  cache_creation_tokens?: number
+  cache_read_tokens?: number
+  actual_cost?: number
+  duration_ms?: number | null
+  request_type?: string
+  created_at?: string
+}
 
 // ==================== Date Range State ====================
 
@@ -418,6 +606,7 @@ const dateRanges = computed(() => [
 
 function setDateRange(key: DateRangeKey) {
   currentRange.value = key
+  logsPage.value = 1
   if (key !== 'custom') {
     queryKey()
   }
@@ -443,6 +632,21 @@ function getDateParams(): string {
     default: start = fmt(new Date(now.getTime() - 30 * 86400000))
   }
   return `start_date=${start}&end_date=${end}`
+}
+
+function selectSavedKey(entry: SavedApiKeyEntry) {
+  selectKey(entry.id)
+  apiKey.value = entry.key
+  logsPage.value = 1
+  queryKey(1, entry.key)
+}
+
+function removeSavedKey(entry: SavedApiKeyEntry) {
+  const wasSelected = selectedKey.value?.id === entry.id
+  removeKey(entry.id)
+  if (wasSelected) {
+    apiKey.value = selectedKeyValue()
+  }
 }
 
 // ==================== Ring Animation ====================
@@ -609,6 +813,25 @@ const detailRows = computed<DetailRow[]>(() => {
   const ICON_DOLLAR = '<line x1="12" y1="1" x2="12" y2="23"/><path d="M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6"/>'
   const ICON_CHECK = '<polyline points="20 6 9 17 4 12"/>'
 
+  if (data.api_key) {
+    rows.push({
+      iconBg: 'bg-primary-500/10', iconColor: 'text-primary-500', iconSvg: ICON_SHIELD,
+      label: t('keyUsage.maskedKey'), value: data.api_key.masked_key || '-', valueClass: '',
+    })
+    if (data.api_key.name) {
+      rows.push({
+        iconBg: 'bg-indigo-500/10', iconColor: 'text-indigo-500', iconSvg: ICON_CHECK,
+        label: t('keyUsage.keyName'), value: data.api_key.name, valueClass: '',
+      })
+    }
+    if (data.api_key.last_used_at) {
+      rows.push({
+        iconBg: 'bg-gray-500/10', iconColor: 'text-gray-500', iconSvg: ICON_CALENDAR,
+        label: t('keyUsage.lastUsedAt'), value: formatDateTime(data.api_key.last_used_at), valueClass: '',
+      })
+    }
+  }
+
   if (data.mode === 'quota_limited') {
     if (data.quota) {
       const remainColor = data.quota.remaining <= 0 ? 'text-rose-500'
@@ -620,14 +843,9 @@ const detailRows = computed<DetailRow[]>(() => {
       })
     }
     if (data.expires_at) {
-      const daysLeft = data.days_until_expiry
-      let expiryStr = formatDate(data.expires_at)
-      if (daysLeft != null) {
-        expiryStr += daysLeft > 0 ? ` ${t('keyUsage.daysLeft', { days: daysLeft })}` : daysLeft === 0 ? ` ${t('keyUsage.todayExpires')}` : ''
-      }
       rows.push({
         iconBg: 'bg-amber-500/10', iconColor: 'text-amber-500', iconSvg: ICON_CALENDAR,
-        label: t('keyUsage.expiresAt'), value: expiryStr, valueClass: '',
+        label: t('keyUsage.expiresAt'), value: formatExpiryDisplay(data.expires_at), valueClass: '',
       })
     }
     if (data.rate_limits) {
@@ -679,7 +897,7 @@ const detailRows = computed<DetailRow[]>(() => {
       if (sub.expires_at) {
         rows.push({
           iconBg: 'bg-amber-500/10', iconColor: 'text-amber-500', iconSvg: ICON_CALENDAR,
-          label: t('keyUsage.subscriptionExpires'), value: formatDate(sub.expires_at), valueClass: '',
+          label: t('keyUsage.subscriptionExpires'), value: formatExpiryDisplay(sub.expires_at), valueClass: '',
         })
       }
     }
@@ -730,6 +948,14 @@ const usageStatCells = computed<StatCell[]>(() => {
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const modelStats = computed<any[]>(() => resultData.value?.model_stats || [])
+const currentApiKeyMeta = computed<UsageApiKeyMeta | null>(() => resultData.value?.api_key || null)
+const recentLogs = computed<RecentLogItem[]>(() => resultData.value?.recent_logs?.items || [])
+const recentLogsMeta = computed(() => resultData.value?.recent_logs || null)
+const canGoPrevLogs = computed(() => (recentLogsMeta.value?.page || 1) > 1)
+const canGoNextLogs = computed(() => {
+  const meta = recentLogsMeta.value
+  return meta ? meta.page < meta.pages : false
+})
 
 // ==================== Utility Functions ====================
 
@@ -743,18 +969,164 @@ function fmtNum(val: number | null | undefined): string {
   return val.toLocaleString()
 }
 
-function formatDate(iso: string | null | undefined): string {
+function formatDateTime(iso: string | null | undefined): string {
   if (!iso) return '-'
   const d = new Date(iso)
   const loc = locale.value === 'zh' ? 'zh-CN' : 'en-US'
-  return d.toLocaleDateString(loc, { year: 'numeric', month: 'long', day: 'numeric' })
+  return d.toLocaleString(loc, {
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+    hour12: false,
+  })
+}
+
+function formatDateTimeToMinute(iso: string | null | undefined): string {
+  if (!iso) return '-'
+  const d = new Date(iso)
+  const loc = locale.value === 'zh' ? 'zh-CN' : 'en-US'
+  return d.toLocaleString(loc, {
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+  })
+}
+
+function diffNaturalDays(target: Date, base: Date): number {
+  const targetDay = new Date(target.getFullYear(), target.getMonth(), target.getDate()).getTime()
+  const baseDay = new Date(base.getFullYear(), base.getMonth(), base.getDate()).getTime()
+  return Math.round((targetDay - baseDay) / 86400000)
+}
+
+function formatExpiryDisplay(iso: string | null | undefined): string {
+  if (!iso) return '-'
+  const expiry = new Date(iso)
+  const display = formatDateTimeToMinute(iso)
+  const dayDiff = diffNaturalDays(expiry, now.value)
+
+  if (dayDiff === 0) {
+    return `${display} ${t('keyUsage.todayExpires')}`
+  }
+  if (dayDiff === 1) {
+    return `${display} (${t('common.tomorrow')})`
+  }
+  if (dayDiff > 1) {
+    return `${display} ${t('keyUsage.daysLeft', { days: dayDiff })}`
+  }
+  return display
+}
+
+function totalTokens(log: RecentLogItem): number {
+  return (log.input_tokens || 0) + (log.output_tokens || 0) + (log.cache_creation_tokens || 0) + (log.cache_read_tokens || 0)
+}
+
+function openUseKeyModal() {
+  if (!apiKey.value.trim()) {
+    appStore.showInfo(t('keyUsage.enterApiKey'))
+    return
+  }
+  showUseKeyModal.value = true
+}
+
+function closeUseKeyModal() {
+  showUseKeyModal.value = false
+}
+
+function closeCcsClientSelect() {
+  showCcsClientSelect.value = false
+}
+
+function handleCcsClientSelect(clientType: 'claude' | 'gemini') {
+  closeCcsClientSelect()
+  executeCcsImport(clientType)
+}
+
+function importToCcswitch() {
+  const platform = currentApiKeyMeta.value?.platform || 'anthropic'
+  if (!apiKey.value.trim()) {
+    appStore.showInfo(t('keyUsage.enterApiKey'))
+    return
+  }
+  if (platform === 'antigravity') {
+    showCcsClientSelect.value = true
+    return
+  }
+  executeCcsImport(platform === 'gemini' ? 'gemini' : 'claude')
+}
+
+function executeCcsImport(clientType: 'claude' | 'gemini') {
+  const key = apiKey.value.trim()
+  const platform = currentApiKeyMeta.value?.platform || 'anthropic'
+  const baseUrl = publicSettings.value?.api_base_url || window.location.origin
+
+  let app: string
+  let endpoint: string
+
+  if (platform === 'antigravity') {
+    app = clientType === 'gemini' ? 'gemini' : 'claude'
+    endpoint = `${baseUrl}/antigravity`
+  } else {
+    switch (platform) {
+      case 'openai':
+        app = 'codex'
+        endpoint = baseUrl
+        break
+      case 'gemini':
+        app = 'gemini'
+        endpoint = baseUrl
+        break
+      default:
+        app = 'claude'
+        endpoint = baseUrl
+    }
+  }
+
+  const usageScript = `({
+    request: {
+      url: "{{baseUrl}}/v1/usage",
+      method: "GET",
+      headers: { "Authorization": "Bearer {{apiKey}}" }
+    },
+    extractor: function(response) {
+      const remaining = response?.remaining ?? response?.quota?.remaining ?? response?.balance;
+      const unit = response?.unit ?? response?.quota?.unit ?? "USD";
+      return {
+        isValid: response?.is_active ?? response?.isValid ?? true,
+        remaining,
+        unit
+      };
+    }
+  })`
+  const providerName = (publicSettings.value?.site_name || 'sub2api').trim() || 'sub2api'
+
+  const params = new URLSearchParams({
+    resource: 'provider',
+    app,
+    name: providerName,
+    homepage: baseUrl,
+    endpoint,
+    apiKey: key,
+    configFormat: 'json',
+    usageEnabled: 'true',
+    usageScript: btoa(usageScript),
+    usageAutoInterval: '30',
+  })
+
+  window.open(`ccswitch://v1/import?${params.toString()}`, '_self')
 }
 
 // ==================== API Query ====================
 
-async function fetchUsage(key: string) {
+async function fetchUsage(key: string, page: number = 1) {
   const dateParams = getDateParams()
-  const url = '/v1/usage' + (dateParams ? '?' + dateParams : '')
+  const query = [dateParams, `page=${page}`, `page_size=${logsPageSize}`].filter(Boolean).join('&')
+  const url = '/v1/usage' + (query ? '?' + query : '')
   const res = await fetch(url, {
     headers: { 'Authorization': 'Bearer ' + key },
   })
@@ -766,24 +1138,30 @@ async function fetchUsage(key: string) {
   return await res.json()
 }
 
-async function queryKey() {
+async function queryKey(page: number = 1, overrideKey?: string) {
   if (isQuerying.value) return
-  const key = apiKey.value.trim()
+  const key = (overrideKey || apiKey.value).trim()
   if (!key) {
     appStore.showInfo(t('keyUsage.enterApiKey'))
     return
   }
 
+  logsPage.value = page
+  apiKey.value = key
   isQuerying.value = true
   showResults.value = true
   showLoading.value = true
   resultData.value = null
 
   try {
-    const data = await fetchUsage(key)
+    const data = await fetchUsage(key, page)
     resultData.value = data
     showLoading.value = false
     showDatePicker.value = true
+    if (data?.recent_logs?.page) {
+      logsPage.value = data.recent_logs.page
+    }
+    saveKey(key, data?.api_key?.name || '', data?.api_key?.masked_key)
 
     // Trigger ring animations after DOM update
     nextTick(() => {
@@ -798,6 +1176,10 @@ async function queryKey() {
   } finally {
     isQuerying.value = false
   }
+}
+
+function queryCurrentKey() {
+  return queryKey(1)
 }
 
 // ==================== Lifecycle ====================
@@ -826,6 +1208,10 @@ onMounted(() => {
   initTheme()
   if (!appStore.publicSettingsLoaded) {
     appStore.fetchPublicSettings()
+  }
+  apiKey.value = selectedKeyValue()
+  if (apiKey.value) {
+    queryKey(1, apiKey.value)
   }
   resetTimer = setInterval(() => { now.value = new Date() }, 60000)
 })

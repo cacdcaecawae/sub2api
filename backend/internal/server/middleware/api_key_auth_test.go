@@ -492,6 +492,69 @@ func TestAPIKeyAuthTouchesLastUsedInStandardMode(t *testing.T) {
 	require.Equal(t, 1, touchCalls)
 }
 
+func TestAPIKeyAuthDoesNotTouchLastUsedForUsageEndpoint(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	cases := []struct {
+		name    string
+		runMode string
+	}{
+		{name: "simple_mode", runMode: config.RunModeSimple},
+		{name: "standard_mode", runMode: config.RunModeStandard},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			user := &service.User{
+				ID:          10,
+				Role:        service.RoleUser,
+				Status:      service.StatusActive,
+				Balance:     10,
+				Concurrency: 3,
+			}
+			apiKey := &service.APIKey{
+				ID:     103,
+				UserID: user.ID,
+				Key:    "usage-no-touch-" + tc.name,
+				Status: service.StatusActive,
+				User:   user,
+			}
+
+			touchCalls := 0
+			apiKeyRepo := &stubApiKeyRepo{
+				getByKey: func(ctx context.Context, key string) (*service.APIKey, error) {
+					if key != apiKey.Key {
+						return nil, service.ErrAPIKeyNotFound
+					}
+					clone := *apiKey
+					return &clone, nil
+				},
+				updateLastUsed: func(ctx context.Context, id int64, usedAt time.Time) error {
+					touchCalls++
+					return nil
+				},
+			}
+
+			cfg := &config.Config{RunMode: tc.runMode}
+			apiKeyService := service.NewAPIKeyService(apiKeyRepo, nil, nil, nil, nil, nil, cfg)
+
+			router := gin.New()
+			router.Use(gin.HandlerFunc(NewAPIKeyAuthMiddleware(apiKeyService, nil, cfg)))
+			router.GET("/v1/usage", func(c *gin.Context) {
+				c.JSON(http.StatusOK, gin.H{"ok": true})
+			})
+
+			w := httptest.NewRecorder()
+			req := httptest.NewRequest(http.MethodGet, "/v1/usage", nil)
+			req.Header.Set("x-api-key", apiKey.Key)
+			router.ServeHTTP(w, req)
+
+			require.Equal(t, http.StatusOK, w.Code)
+			require.Equal(t, 0, touchCalls, "usage self-query should not refresh last_used_at")
+		})
+	}
+}
+
 func newAuthTestRouter(apiKeyService *service.APIKeyService, subscriptionService *service.SubscriptionService, cfg *config.Config) *gin.Engine {
 	router := gin.New()
 	router.Use(gin.HandlerFunc(NewAPIKeyAuthMiddleware(apiKeyService, subscriptionService, cfg)))
