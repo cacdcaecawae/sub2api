@@ -33,6 +33,24 @@
 
 Sub2API 是一个 AI API 网关平台，用于分发和管理 AI 产品订阅的 API 配额。用户通过平台生成的 API Key 调用上游 AI 服务，平台负责鉴权、计费、负载均衡和请求转发。
 
+## 二开分支说明
+
+这个 fork 在上游 `v0.1.112` 的基础上增加了一套 API Key 自助查询能力。
+
+当前包含的二开点：
+
+- 公共自助查询页 `/key-usage`
+- `/v1/usage` 返回 API Key 元数据和最近调用记录
+- 浏览器本地保存多把 Key，方便快速再次查询
+- 在查询页直接提供“使用密钥”和“导入 CCS”入口
+- `/v1/usage` 查询不会刷新 `last_used_at`
+- 到期时间按自然日显示，并精确到分钟
+
+这个 fork 的部署、使用和后续维护说明：
+
+- [二开部署与使用说明](docs/FORK_CUSTOM_CN.md)
+- [English notes](docs/FORK_CUSTOM.md)
+
 ## 核心功能
 
 - **多账号管理** - 支持多种上游账号类型（OAuth、API Key）

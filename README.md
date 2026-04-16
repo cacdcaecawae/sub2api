@@ -34,6 +34,24 @@ Demo credentials (shared demo environment; **not** created automatically for sel
 
 Sub2API is an AI API gateway platform designed to distribute and manage API quotas from AI product subscriptions. Users can access upstream AI services through platform-generated API Keys, while the platform handles authentication, billing, load balancing, and request forwarding.
 
+## Fork Notes
+
+This fork adds a self-service API key usage workflow on top of upstream `v0.1.112`.
+
+Included customizations:
+
+- Public self-service key usage page at `/key-usage`
+- API key metadata and recent request logs returned from `/v1/usage`
+- Browser-local saved keys for quick re-query
+- `Use Key` and `Import to CCS` actions on the key usage page
+- `/v1/usage` queries do not refresh `last_used_at`
+- Expiry display uses natural-day wording and shows time to the minute
+
+Deployment and usage notes for this fork:
+
+- [Fork deployment and usage guide](docs/FORK_CUSTOM.md)
+- [中文说明](docs/FORK_CUSTOM_CN.md)
+
 ## Features
 
 - **Multi-Account Management** - Support multiple upstream account types (OAuth, API Key)
