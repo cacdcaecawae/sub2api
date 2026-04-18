@@ -69,13 +69,19 @@ func APIKeyFromService(k *service.APIKey) *APIKey {
 	if k == nil {
 		return nil
 	}
+	status := k.Status
+	// Lists and detail pages should reflect the effective expired state even if
+	// the persisted status has not yet been backfilled in the database.
+	if status == service.StatusAPIKeyActive && k.IsExpired() {
+		status = service.StatusAPIKeyExpired
+	}
 	out := &APIKey{
 		ID:            k.ID,
 		UserID:        k.UserID,
 		Key:           k.Key,
 		Name:          k.Name,
 		GroupID:       k.GroupID,
-		Status:        k.Status,
+		Status:        status,
 		IPWhitelist:   k.IPWhitelist,
 		IPBlacklist:   k.IPBlacklist,
 		LastUsedAt:    k.LastUsedAt,
