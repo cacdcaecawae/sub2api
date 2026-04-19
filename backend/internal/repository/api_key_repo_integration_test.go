@@ -241,6 +241,63 @@ func (s *APIKeyRepoSuite) TestListByUserID_Pagination() {
 	s.Require().Equal(3, page.Pages)
 }
 
+func (s *APIKeyRepoSuite) TestListByUserID_FilterExpiredIncludesActiveExpiredKey() {
+	user := s.mustCreateUser("expired-filter@test.com")
+
+	expiredActive := s.mustCreateApiKey(user.ID, "sk-expired-active", "Expired Active", nil)
+	activeFuture := s.mustCreateApiKey(user.ID, "sk-active-future", "Active Future", nil)
+	storedExpired := s.mustCreateApiKey(user.ID, "sk-stored-expired", "Stored Expired", nil)
+
+	past := time.Now().Add(-2 * time.Hour)
+	future := time.Now().Add(24 * time.Hour)
+
+	expiredActive.ExpiresAt = &past
+	s.Require().NoError(s.repo.Update(s.ctx, expiredActive))
+
+	activeFuture.ExpiresAt = &future
+	s.Require().NoError(s.repo.Update(s.ctx, activeFuture))
+
+	storedExpired.ExpiresAt = &past
+	storedExpired.Status = service.StatusAPIKeyExpired
+	s.Require().NoError(s.repo.Update(s.ctx, storedExpired))
+
+	keys, page, err := s.repo.ListByUserID(s.ctx, user.ID, pagination.PaginationParams{Page: 1, PageSize: 10}, service.APIKeyListFilters{
+		Status: service.StatusAPIKeyExpired,
+	})
+	s.Require().NoError(err)
+	s.Require().Equal(int64(2), page.Total)
+	s.Require().Len(keys, 2)
+
+	names := []string{keys[0].Name, keys[1].Name}
+	s.Contains(names, "Expired Active")
+	s.Contains(names, "Stored Expired")
+	s.NotContains(names, "Active Future")
+}
+
+func (s *APIKeyRepoSuite) TestListByUserID_FilterActiveExcludesActiveExpiredKey() {
+	user := s.mustCreateUser("active-filter@test.com")
+
+	expiredActive := s.mustCreateApiKey(user.ID, "sk-expired-active-2", "Expired Active", nil)
+	activeFuture := s.mustCreateApiKey(user.ID, "sk-active-future-2", "Active Future", nil)
+
+	past := time.Now().Add(-2 * time.Hour)
+	future := time.Now().Add(24 * time.Hour)
+
+	expiredActive.ExpiresAt = &past
+	s.Require().NoError(s.repo.Update(s.ctx, expiredActive))
+
+	activeFuture.ExpiresAt = &future
+	s.Require().NoError(s.repo.Update(s.ctx, activeFuture))
+
+	keys, page, err := s.repo.ListByUserID(s.ctx, user.ID, pagination.PaginationParams{Page: 1, PageSize: 10}, service.APIKeyListFilters{
+		Status: service.StatusAPIKeyActive,
+	})
+	s.Require().NoError(err)
+	s.Require().Equal(int64(1), page.Total)
+	s.Require().Len(keys, 1)
+	s.Require().Equal("Active Future", keys[0].Name)
+}
+
 func (s *APIKeyRepoSuite) TestCountByUserID() {
 	user := s.mustCreateUser("count@test.com")
 	s.mustCreateApiKey(user.ID, "sk-count-1", "K1", nil)

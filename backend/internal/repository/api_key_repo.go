@@ -298,7 +298,7 @@ func (r *apiKeyRepository) ListByUserID(ctx context.Context, userID int64, param
 		))
 	}
 	if filters.Status != "" {
-		q = q.Where(apikey.StatusEQ(filters.Status))
+		q = applyAPIKeyEffectiveStatusFilter(q, filters.Status, time.Now())
 	}
 	if filters.GroupID != nil {
 		if *filters.GroupID == 0 {
@@ -332,6 +332,32 @@ func (r *apiKeyRepository) ListByUserID(ctx context.Context, userID int64, param
 	}
 
 	return outKeys, paginationResultFromTotal(int64(total), params), nil
+}
+
+func applyAPIKeyEffectiveStatusFilter(q *dbent.APIKeyQuery, status string, now time.Time) *dbent.APIKeyQuery {
+	switch status {
+	case service.StatusAPIKeyExpired:
+		return q.Where(
+			apikey.Or(
+				apikey.StatusEQ(service.StatusAPIKeyExpired),
+				apikey.And(
+					apikey.StatusEQ(service.StatusAPIKeyActive),
+					apikey.ExpiresAtNotNil(),
+					apikey.ExpiresAtLT(now),
+				),
+			),
+		)
+	case service.StatusAPIKeyActive:
+		return q.Where(
+			apikey.StatusEQ(service.StatusAPIKeyActive),
+			apikey.Or(
+				apikey.ExpiresAtIsNil(),
+				apikey.ExpiresAtGTE(now),
+			),
+		)
+	default:
+		return q.Where(apikey.StatusEQ(status))
+	}
 }
 
 func (r *apiKeyRepository) VerifyOwnership(ctx context.Context, userID int64, apiKeyIDs []int64) ([]int64, error) {

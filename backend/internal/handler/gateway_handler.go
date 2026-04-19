@@ -1033,7 +1033,7 @@ func buildUsageAPIKeyMeta(apiKey *service.APIKey) gin.H {
 		"id":         apiKey.ID,
 		"name":       apiKey.Name,
 		"masked_key": maskUsageAPIKey(apiKey.Key),
-		"status":     apiKey.Status,
+		"status":     effectiveAPIKeyStatus(apiKey),
 		"created_at": apiKey.CreatedAt,
 	}
 	if apiKey.LastUsedAt != nil {
@@ -1108,11 +1108,22 @@ func maskUsageAPIKey(key string) string {
 	return key[:10] + "..." + key[len(key)-4:]
 }
 
+func effectiveAPIKeyStatus(apiKey *service.APIKey) string {
+	if apiKey == nil {
+		return ""
+	}
+	if apiKey.Status == service.StatusAPIKeyActive && apiKey.IsExpired() {
+		return service.StatusAPIKeyExpired
+	}
+	return apiKey.Status
+}
+
 func (h *GatewayHandler) usageQuotaLimited(c *gin.Context, ctx context.Context, apiKey *service.APIKey, usageData gin.H, modelStats any, apiKeyMeta gin.H, recentLogs gin.H) {
+	effectiveStatus := effectiveAPIKeyStatus(apiKey)
 	resp := gin.H{
 		"mode":    "quota_limited",
-		"isValid": apiKey.Status == service.StatusAPIKeyActive || apiKey.Status == service.StatusAPIKeyQuotaExhausted || apiKey.Status == service.StatusAPIKeyExpired,
-		"status":  apiKey.Status,
+		"isValid": effectiveStatus == service.StatusAPIKeyActive || effectiveStatus == service.StatusAPIKeyQuotaExhausted || effectiveStatus == service.StatusAPIKeyExpired,
+		"status":  effectiveStatus,
 		"api_key": apiKeyMeta,
 	}
 
@@ -1203,13 +1214,15 @@ func (h *GatewayHandler) usageQuotaLimited(c *gin.Context, ctx context.Context, 
 
 // usageUnrestricted 处理 unrestricted 模式的响应（向后兼容）
 func (h *GatewayHandler) usageUnrestricted(c *gin.Context, ctx context.Context, apiKey *service.APIKey, subject middleware2.AuthSubject, usageData gin.H, modelStats any, apiKeyMeta gin.H, recentLogs gin.H) {
+	effectiveStatus := effectiveAPIKeyStatus(apiKey)
 	// 订阅模式
 	if apiKey.Group != nil && apiKey.Group.IsSubscriptionType() {
 		resp := gin.H{
 			"mode":     "unrestricted",
-			"isValid":  true,
+			"isValid":  effectiveStatus == service.StatusAPIKeyActive || effectiveStatus == service.StatusAPIKeyQuotaExhausted || effectiveStatus == service.StatusAPIKeyExpired,
 			"planName": apiKey.Group.Name,
 			"unit":     "USD",
+			"status":   effectiveStatus,
 			"api_key":  apiKeyMeta,
 		}
 
@@ -1251,11 +1264,12 @@ func (h *GatewayHandler) usageUnrestricted(c *gin.Context, ctx context.Context, 
 
 	resp := gin.H{
 		"mode":      "unrestricted",
-		"isValid":   true,
+		"isValid":   effectiveStatus == service.StatusAPIKeyActive || effectiveStatus == service.StatusAPIKeyQuotaExhausted || effectiveStatus == service.StatusAPIKeyExpired,
 		"planName":  "钱包余额",
 		"remaining": latestUser.Balance,
 		"unit":      "USD",
 		"balance":   latestUser.Balance,
+		"status":    effectiveStatus,
 		"api_key":   apiKeyMeta,
 	}
 	if usageData != nil {
